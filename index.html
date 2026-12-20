@@ -107,7 +107,7 @@
     return (v || "").toString().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
   }
 
-  // Place le codec H264 en tête de l'offre (mieux décodé par les vieux téléviseurs)
+  // Place le codec VP9 en tête de l'offre (décodé en matériel sur la TV → affiché)
   function preferH264(sdp) {
     try {
       var lines = sdp.split("\r\n"), mi = -1, i;
@@ -115,7 +115,7 @@
       if (mi === -1) return sdp;
       var pts = [];
       for (i = 0; i < lines.length; i++) {
-        var m = lines[i].match(/^a=rtpmap:(\d+) H264\//i);
+        var m = lines[i].match(/^a=rtpmap:(\d+) VP9\//i);
         if (m) pts.push(m[1]);
       }
       if (!pts.length) return sdp;
