@@ -199,16 +199,28 @@
         document.addEventListener("keydown", kick);
         document.addEventListener("click", kick);
 
-        // Au bout de 6 s, si aucune image n'est décodée, on le signale
-        setTimeout(function () {
-          if (!video.videoWidth) {
+        // Statistiques en direct : départage réseau (paquets=0) et décodage (images=0)
+        var statTimer = setInterval(function () {
+          if (video.videoWidth > 0) { showOverlay(false); setStatus(""); clearInterval(statTimer); return; }
+          var pc = call.peerConnection;
+          if (!pc || !pc.getStats) return;
+          pc.getStats(null).then(function (stats) {
+            var vid = null, codecs = {};
+            stats.forEach(function (r) {
+              if (r.type === "codec") codecs[r.id] = r.mimeType;
+              if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) vid = r;
+            });
             showOverlay(true);
-            var t = vt[0];
-            setStatus("Flux connecté mais aucune image décodée" +
-              (t ? " (piste " + t.readyState + (t.muted ? ", muette" : "") + ")" : "") +
-              ". Essaie d'appuyer sur OK.");
-          }
-        }, 6000);
+            if (vid) {
+              var codec = (vid.codecId && codecs[vid.codecId]) ? codecs[vid.codecId] : "?";
+              setStatus("Reçu : " + (vid.packetsReceived || 0) + " paquets, " +
+                (vid.bytesReceived || 0) + " o  |  images décodées : " + (vid.framesDecoded || 0) +
+                "  |  codec : " + codec);
+            } else {
+              setStatus("Aucune donnée vidéo reçue : le flux n'arrive pas jusqu'à la TV (réseau).");
+            }
+          });
+        }, 2000);
       });
       call.on("close", function () {
         showOverlay(true);
