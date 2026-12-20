@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Recopie d'écran TV</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; width: 100%;
+    background: #000; color: #eee;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    overflow: hidden;
+  }
+  /* ---- Menu (accueil) ---- */
+  #menu {
+    height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 22px;
+    padding: 24px; text-align: center;
+  }
+  #menu h1 { font-size: clamp(22px, 4vw, 40px); margin: 0 0 6px; }
+  #menu p  { max-width: 640px; opacity: .8; line-height: 1.5; margin: 0; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  input[type=text] {
+    font-size: 22px; padding: 12px 16px; border-radius: 12px;
+    border: 2px solid #444; background: #111; color: #fff; width: 220px; text-align: center;
+  }
+  button {
+    font-size: 20px; padding: 14px 26px; border: 0; border-radius: 12px;
+    background: #2d7dff; color: #fff; cursor: pointer; font-weight: 600;
+  }
+  button.secondary { background: #333; }
+  button:focus { outline: 3px solid #ffd24d; }
+  label { font-size: 15px; opacity: .7; display: block; margin-bottom: 6px; }
+
+  /* ---- Récepteur (TV) ---- */
+  #stage { position: fixed; inset: 0; background: #000; display: none; }
+  #video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #overlay {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 16px;
+    text-align: center; padding: 24px; pointer-events: none;
+  }
+  #overlay.hidden { display: none; }
+  #code { font-size: clamp(40px, 12vw, 120px); font-weight: 800; letter-spacing: 6px; color: #2d7dff; }
+  #status { font-size: 20px; opacity: .85; }
+  .pill { background: rgba(255,255,255,.08); padding: 10px 18px; border-radius: 999px; font-size: 18px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<!-- ACCUEIL -->
+<div id="menu">
+  <div>
+    <h1>Recopie d'écran</h1>
+    <p>Sur la <b>TV</b> : choisis « Afficher sur cette TV », note le code, mets la page en favori.<br>
+       Sur ton <b>PC / téléphone</b> : « Envoyer mon écran », saisis le même code.</p>
+  </div>
+  <div class="row">
+    <div>
+      <label>Code d'appairage</label>
+      <input type="text" id="codeInput" maxlength="6" placeholder="salon" autocomplete="off">
+    </div>
+  </div>
+  <div class="row">
+    <button id="btnRx">📺 Afficher sur cette TV</button>
+    <button id="btnTx" class="secondary">📤 Envoyer mon écran</button>
+  </div>
+  <p id="menuMsg" style="min-height:24px;color:#ff8080"></p>
+</div>
+
+<!-- RECEPTEUR -->
+<div id="stage">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="overlay">
+    <div class="pill">Code de cette TV</div>
+    <div id="code">—</div>
+    <div id="status">Initialisation…</div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // Préfixe pour éviter les collisions d'ID sur le broker public PeerJS
+  var NS = "grandin-mirror-";
+
+  var qs = new URLSearchParams(location.search);
+  var menu     = document.getElementById("menu");
+  var stage    = document.getElementById("stage");
+  var video    = document.getElementById("video");
+  var overlay  = document.getElementById("overlay");
+  var codeEl   = document.getElementById("code");
+  var statusEl = document.getElementById("status");
+  var menuMsg  = document.getElementById("menuMsg");
+  var codeInput= document.getElementById("codeInput");
+
+  function setStatus(t){ statusEl.textContent = t; }
+  function showOverlay(show){ overlay.classList.toggle("hidden", !show); }
+
+  function cleanCode(v){
+    return (v || "").toString().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
+  }
+
+  if (!window.Peer) {
+    menuMsg.textContent = "Impossible de charger la librairie WebRTC (pas d'accès internet sur ce navigateur ?).";
+    return;
+  }
+
+  // ---------- RÉCEPTEUR (sur la TV) ----------
+  function startReceiver(code) {
+    menu.style.display = "none";
+    stage.style.display = "block";
+    codeEl.textContent = code.toUpperCase();
+    setStatus("En attente de connexion…");
+    showOverlay(true);
+
+    var peer = new Peer(NS + code + "-rx", {
+      debug: 1,
+      config: { iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" }
+      ]}
+    });
+
+    peer.on("open", function () { setStatus("Prêt. Code : " + code.toUpperCase()); });
+
+    peer.on("call", function (call) {
+      setStatus("Connexion en cours…");
+      call.answer();                 // le récepteur n'envoie rien
+      call.on("stream", function (remoteStream) {
+        video.srcObject = remoteStream;
+        video.play().catch(function(){});
+        showOverlay(false);
+        setStatus("");
+      });
+      call.on("close", function () {
+        showOverlay(true);
+        setStatus("Déconnecté. En attente…");
+        video.srcObject = null;
+      });
+      call.on("error", function (e) {
+        showOverlay(true);
+        setStatus("Erreur : " + e);
+      });
+    });
+
+    peer.on("error", function (e) {
+      // "unavailable-id" = la page est déjà ouverte ailleurs avec ce code
+      if (String(e).indexOf("unavailable-id") !== -1) {
+        setStatus("Ce code est déjà utilisé par une autre TV. Change de code.");
+      } else {
+        setStatus("Erreur réseau : " + e.type + ". Nouvelle tentative…");
+        setTimeout(function(){ try{ peer.reconnect(); }catch(_){} }, 3000);
+      }
+    });
+
+    peer.on("disconnected", function () {
+      setStatus("Reconnexion au service…");
+      setTimeout(function(){ try{ peer.reconnect(); }catch(_){} }, 1500);
+    });
+  }
+
+  // ---------- ÉMETTEUR (PC / téléphone) ----------
+  function startSender(code) {
+    menu.style.display = "none";
+    document.body.style.overflow = "auto";
+    document.body.innerHTML =
+      '<div style="min-height:100%;display:flex;flex-direction:column;' +
+      'align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center">' +
+        '<h1 style="margin:0">Envoi vers la TV (' + code.toUpperCase() + ')</h1>' +
+        '<p id="s" style="opacity:.85;max-width:560px">Choisis l\'écran ou la fenêtre à partager…</p>' +
+        '<button id="again" style="display:none;font-size:20px;padding:14px 26px;border:0;' +
+        'border-radius:12px;background:#2d7dff;color:#fff;font-weight:600;cursor:pointer">Relancer le partage</button>' +
+      '</div>';
+
+    var s = document.getElementById("s");
+    var again = document.getElementById("again");
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      s.textContent = "Ce navigateur ne sait pas capturer l'écran. Utilise Chrome/Edge/Firefox récent sur PC, ou un téléphone Android avec Chrome.";
+      s.style.color = "#ff8080";
+      return;
+    }
+
+    var peer = new Peer(NS + code + "-tx-" + Math.floor(Math.random()*100000), {
+      config: { iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" }
+      ]}
+    });
+
+    peer.on("open", function(){ grab(); });
+    peer.on("error", function(e){ s.textContent = "Erreur réseau : " + e.type; s.style.color = "#ff8080"; again.style.display = "inline-block"; });
+
+    function grab() {
+      navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 60 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: true
+      }).then(function (stream) {
+        s.style.color = "#8f8"; s.textContent = "Partage en cours vers la TV…";
+        again.style.display = "none";
+        var call = peer.call(NS + code + "-rx", stream);
+        if (!call) { s.textContent = "La TV (code " + code.toUpperCase() + ") n'est pas prête. Ouvre d'abord la page sur la TV."; s.style.color="#ff8080"; }
+        stream.getVideoTracks()[0].addEventListener("ended", function () {
+          s.style.color = "#eee"; s.textContent = "Partage arrêté.";
+          again.style.display = "inline-block";
+          try { call && call.close(); } catch(_){}
+        });
+      }).catch(function (err) {
+        s.style.color = "#ff8080";
+        s.textContent = "Partage annulé ou refusé : " + err.message;
+        again.style.display = "inline-block";
+      });
+    }
+    again.onclick = grab;
+  }
+
+  // ---------- Démarrage ----------
+  var mode = qs.get("mode");
+  var urlCode = cleanCode(qs.get("id"));
+
+  if (mode === "rx" && urlCode) { startReceiver(urlCode); return; }
+  if (mode === "tx" && urlCode) { startSender(urlCode);   return; }
+
+  // Sinon : menu interactif
+  if (urlCode) codeInput.value = urlCode;
+  document.getElementById("btnRx").onclick = function () {
+    var c = cleanCode(codeInput.value) || "salon";
+    startReceiver(c);
+  };
+  document.getElementById("btnTx").onclick = function () {
+    var c = cleanCode(codeInput.value) || "salon";
+    startSender(c);
+  };
+})();
+</script>
+</body>
+</html>
