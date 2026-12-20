@@ -181,7 +181,19 @@
     video.removeAttribute("srcObject");
     try { video.srcObject = null; } catch(e){}
     video.src = URL.createObjectURL(ms);
-    video.muted = true;
+    video.muted = false; // on veut le son sur la TV
+
+    function startPlay() {
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {
+        // Lecture auto avec son bloquée → image en muet, son au clic/OK
+        video.muted = true;
+        video.play().catch(function(){});
+      });
+    }
+    var kick = function () { video.muted = false; video.play().catch(function(){}); };
+    document.addEventListener("keydown", kick);
+    document.addEventListener("click", kick);
 
     ms.addEventListener("sourceopen", function () { opened = true; tryInit(); });
 
@@ -219,24 +231,30 @@
           queue.unshift(chunk);
         }
       }
-      // rester au plus près du direct (réduit la latence)
+      // rester près du direct SANS saut (le saut gelait l'image) : légère accélération
       try {
         if (sb.buffered.length) {
           var end = sb.buffered.end(sb.buffered.length - 1);
           var lag = end - video.currentTime;
-          if (lag > 5)        { video.currentTime = end - 0.4; video.playbackRate = 1.0; }
-          else if (lag > 1.0) { video.playbackRate = 1.15; }   // accélère doucement pour rattraper
-          else if (lag < 0.5) { video.playbackRate = 1.0; }
+          // on borne le tampon : on retire ce qui est trop vieux (évite l'accumulation)
+          if (sb.buffered.length && end - sb.buffered.start(0) > 6 && !sb.updating) {
+            try { sb.remove(sb.buffered.start(0), end - 3); } catch(_){}
+          }
+          video.playbackRate = (lag > 1.5) ? 1.08 : ((lag < 0.7) ? 1.0 : video.playbackRate);
         }
       } catch(_){}
     }
 
     conn.on("data", function (data) {
+      if (typeof data === "string") {
+        try { var m = JSON.parse(data); if (m && m.mime) { mime = m.mime; tryInit(); } } catch(_){}
+        return;
+      }
       if (data && data.mime) { mime = data.mime; tryInit(); return; }
       received += (data && (data.byteLength || data.length)) || 0;
       queue.push(data);
       flush();
-      if (video.paused) { video.play().catch(function(){}); }
+      if (video.paused) { startPlay(); }
       if (video.videoWidth > 0) { showOverlay(false); setStatus(""); }
     });
 
@@ -286,17 +304,14 @@
       s.textContent = "Ce navigateur n'a pas MediaRecorder."; s.style.color = "#ff8080"; return;
     }
 
-    // Choix du format d'encodage (vidéo seule, le plus compatible)
-    var candidates = [
-      'video/webm;codecs="vp9"',
-      'video/webm;codecs="vp8"',
-      'video/webm'
-    ];
-    var mime = null;
-    for (var i = 0; i < candidates.length; i++) {
-      if (MediaRecorder.isTypeSupported(candidates[i])) { mime = candidates[i]; break; }
+    // Choisit le format : VP9 (décodé en matériel sur la TV = fluide), +Opus si audio
+    function pickMime(withAudio) {
+      var list = withAudio
+        ? ['video/webm;codecs="vp9,opus"', 'video/webm;codecs="vp8,opus"', 'video/webm']
+        : ['video/webm;codecs="vp9"', 'video/webm;codecs="vp8"', 'video/webm'];
+      for (var i = 0; i < list.length; i++) { if (MediaRecorder.isTypeSupported(list[i])) return list[i]; }
+      return null;
     }
-    if (!mime) { s.textContent = "Aucun format d'encodage compatible."; s.style.color = "#ff8080"; return; }
 
     var peer = new Peer(NS + code + "-tx-" + Math.floor(Math.random()*100000), {
       config: { iceServers: [
@@ -310,20 +325,30 @@
 
     function grab() {
       navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false
+        video: { frameRate: { ideal: 30 }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: true
       }).then(function (stream) {
         s.style.color = "#eee"; s.textContent = "Connexion à la TV (" + code.toUpperCase() + ")…";
         again.style.display = "none";
 
-        var videoOnly = new MediaStream([ stream.getVideoTracks()[0] ]);
-        var conn = peer.connect(NS + code + "-rx", { reliable: true });
+        var vtrack = stream.getVideoTracks()[0];
+        var atrack = stream.getAudioTracks()[0];
+        var withAudio = !!atrack;
+        var mime = pickMime(withAudio) || pickMime(false);
+        if (!mime) { s.textContent = "Aucun format d'encodage compatible."; s.style.color = "#ff8080"; return; }
+        var sendStream = new MediaStream(withAudio ? [vtrack, atrack] : [vtrack]);
+
+        // Canal brut (serialization "none") : pas de surcouche → beaucoup moins de charge sur la TV
+        var conn = peer.connect(NS + code + "-rx", { reliable: true, serialization: "none" });
         var rec = null;
 
         conn.on("open", function () {
-          s.style.color = "#8f8"; s.textContent = "Partage en cours vers la TV…";
-          conn.send({ mime: mime });
-          rec = new MediaRecorder(videoOnly, { mimeType: mime, videoBitsPerSecond: 4000000 });
+          s.style.color = "#8f8";
+          s.textContent = "Partage en cours vers la TV…" + (withAudio ? " (avec le son)" : " (sans son — partage un onglet pour l'audio)");
+          conn.send(JSON.stringify({ mime: mime }));
+          var opts = { mimeType: mime, videoBitsPerSecond: 1500000 };
+          if (withAudio) opts.audioBitsPerSecond = 128000;
+          rec = new MediaRecorder(sendStream, opts);
           rec.ondataavailable = function (e) {
             if (e.data && e.data.size > 0 && conn.open) {
               if (e.data.arrayBuffer) {
@@ -335,7 +360,7 @@
               }
             }
           };
-          rec.start(200); // un morceau toutes les 200 ms
+          rec.start(120); // un morceau toutes les 120 ms (faible latence)
         });
 
         conn.on("error", function (e) { s.style.color = "#ff8080"; s.textContent = "Erreur de connexion : " + e; again.style.display = "inline-block"; });
