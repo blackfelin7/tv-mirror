@@ -13,7 +13,6 @@
     font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     overflow: hidden;
   }
-  /* ---- Menu (accueil) ---- */
   #menu {
     height: 100%; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 22px;
@@ -34,7 +33,6 @@
   button:focus { outline: 3px solid #ffd24d; }
   label { font-size: 15px; opacity: .7; display: block; margin-bottom: 6px; }
 
-  /* ---- Récepteur (TV) ---- */
   #stage { position: fixed; inset: 0; background: #000; display: none; }
   #video { width: 100%; height: 100%; object-fit: contain; background: #000; }
   #overlay {
@@ -44,7 +42,7 @@
   }
   #overlay.hidden { display: none; }
   #code { font-size: clamp(40px, 12vw, 120px); font-weight: 800; letter-spacing: 6px; color: #2d7dff; }
-  #status { font-size: 20px; opacity: .85; }
+  #status { font-size: 20px; opacity: .85; max-width: 92vw; }
   .pill { background: rgba(255,255,255,.08); padding: 10px 18px; border-radius: 999px; font-size: 18px; }
   .hidden { display: none !important; }
 </style>
@@ -55,13 +53,13 @@
 <div id="menu">
   <div>
     <h1>Recopie d'écran</h1>
-    <p>Sur la <b>TV</b> : choisis « Afficher sur cette TV », note le code, mets la page en favori.<br>
+    <p>Sur la <b>TV</b> : « Afficher sur cette TV », note le code, mets la page en favori.<br>
        Sur ton <b>PC / téléphone</b> : « Envoyer mon écran », saisis le même code.</p>
   </div>
   <div class="row">
     <div>
       <label>Code d'appairage</label>
-      <input type="text" id="codeInput" maxlength="6" placeholder="salon" autocomplete="off">
+      <input type="text" id="codeInput" maxlength="12" placeholder="salon" autocomplete="off">
     </div>
   </div>
   <div class="row">
@@ -87,7 +85,6 @@
 (function () {
   "use strict";
 
-  // Préfixe pour éviter les collisions d'ID sur le broker public PeerJS
   var NS = "grandin-mirror-";
 
   var qs = new URLSearchParams(location.search);
@@ -102,93 +99,49 @@
 
   function setStatus(t){ statusEl.textContent = t; }
   function showOverlay(show){ overlay.classList.toggle("hidden", !show); }
-
   function cleanCode(v){
     return (v || "").toString().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
   }
 
-  // Place le codec VP9 en tête de l'offre (décodé en matériel sur la TV → affiché)
-  function preferH264(sdp) {
-    try {
-      var lines = sdp.split("\r\n"), mi = -1, i;
-      for (i = 0; i < lines.length; i++) { if (lines[i].indexOf("m=video") === 0) { mi = i; break; } }
-      if (mi === -1) return sdp;
-      var pts = [];
-      for (i = 0; i < lines.length; i++) {
-        var m = lines[i].match(/^a=rtpmap:(\d+) VP9\//i);
-        if (m) pts.push(m[1]);
-      }
-      if (!pts.length) return sdp;
-      var parts = lines[mi].split(" "), head = parts.slice(0, 3), pays = parts.slice(3), rest = [];
-      for (i = 0; i < pays.length; i++) { if (pts.indexOf(pays[i]) === -1) rest.push(pays[i]); }
-      lines[mi] = head.concat(pts).concat(rest).join(" ");
-      return lines.join("\r\n");
-    } catch (e) { return sdp; }
+  // Codecs vidéo lisibles par MSE (pipeline YouTube/Netflix) sur ce navigateur
+  function mseSupported(mime){
+    try { return !!(window.MediaSource && MediaSource.isTypeSupported(mime)); } catch(e){ return false; }
   }
 
-  // Force H264 au niveau du navigateur (fiable, indépendant de PeerJS) :
-  // on réécrit l'offre ET la réponse pour mettre H264 en tête.
-  (function patchH264() {
-    if (!window.RTCPeerConnection) return;
-    var P = RTCPeerConnection.prototype;
-    ["createOffer", "createAnswer"].forEach(function (meth) {
-      if (!P[meth]) return;
-      var orig = P[meth];
-      P[meth] = function () {
-        return orig.apply(this, arguments).then(function (desc) {
-          try { if (desc && desc.sdp) desc.sdp = preferH264(desc.sdp); } catch (e) {}
-          return desc;
-        });
-      };
-    });
-  })();
-
-  // Liste les codecs vidéo supportés (reçus ou envoyés) par ce navigateur
-  function vcaps(dir) {
-    try {
-      var api = (dir === "recv") ? window.RTCRtpReceiver : window.RTCRtpSender;
-      if (!api || !api.getCapabilities) return "inconnu";
-      var set = {};
-      api.getCapabilities("video").codecs.forEach(function (x) {
-        if (x.mimeType && x.mimeType.indexOf("video/") === 0) set[x.mimeType.replace("video/", "")] = 1;
-      });
-      var k = Object.keys(set);
-      return k.length ? k.join(", ") : "aucun";
-    } catch (e) { return "inconnu"; }
-  }
-
-  // --- Diagnostic (affiché pour faciliter le dépannage sur la TV) ---
+  // --- Diagnostic ---
   var hasRTC  = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
+  var hasMSE  = !!window.MediaSource;
+  var hasMR   = !!window.MediaRecorder;
   var hasGDM  = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
   var hasPeer = !!window.Peer;
   var diagEl  = document.getElementById("diag");
   if (diagEl) {
     diagEl.textContent =
-      "Diagnostic — WebRTC: " + (hasRTC ? "OK" : "NON") +
-      "  |  Capture écran: " + (hasGDM ? "OK" : "NON") +
-      "  |  Module connexion: " + (hasPeer ? "OK" : "NON") + "\n" +
-      "Codecs reçus: " + vcaps("recv") + "  |  envoyés: " + vcaps("send") + "\n" +
+      "Diagnostic — MSE: " + (hasMSE ? "OK" : "NON") +
+      " | VP9: " + (mseSupported('video/webm;codecs="vp9"') ? "OK" : "non") +
+      " | VP8: " + (mseSupported('video/webm;codecs="vp8"') ? "OK" : "non") +
+      " | module: " + (hasPeer ? "OK" : "NON") +
+      " | capture: " + (hasGDM ? "OK" : "NON") + "\n" +
       navigator.userAgent;
   }
 
-  if (!hasRTC) {
-    menuMsg.textContent = "Ce navigateur de TV ne gère pas WebRTC : la recopie par navigateur n'est pas possible ici (voir diagnostic).";
-    return;
-  }
-  if (!hasPeer) {
-    menuMsg.textContent = window.__peerLoadFailed
-      ? "Le module de connexion n'a pas pu être téléchargé par ce navigateur (voir diagnostic)."
-      : "Le module de connexion s'est chargé mais n'a pas démarré sur ce navigateur (trop ancien ? voir diagnostic).";
+  if (!hasRTC || !hasPeer) {
+    menuMsg.textContent = "Ce navigateur ne peut pas établir la connexion (voir diagnostic).";
     return;
   }
 
-  // ---------- RÉCEPTEUR (sur la TV) ----------
+  // =================== RÉCEPTEUR (TV) : lecture via MSE ===================
   function startReceiver(code) {
     menu.style.display = "none";
     stage.style.display = "block";
     codeEl.textContent = code.toUpperCase();
     setStatus("En attente de connexion…");
     showOverlay(true);
+
+    if (!hasMSE) {
+      setStatus("Ce navigateur de TV n'a pas MSE : lecture impossible.");
+      return;
+    }
 
     var peer = new Peer(NS + code + "-rx", {
       debug: 1,
@@ -200,73 +153,12 @@
 
     peer.on("open", function () { setStatus("Prêt. Code : " + code.toUpperCase()); });
 
-    peer.on("call", function (call) {
+    peer.on("connection", function (conn) {
       setStatus("Connexion en cours…");
-      call.answer();                 // le récepteur n'envoie rien
-      call.on("stream", function (remoteStream) {
-        var vt = remoteStream.getVideoTracks();
-        showOverlay(true);
-        setStatus("Flux reçu (" + vt.length + " piste vidéo). Lecture…");
-        video.srcObject = remoteStream;
-
-        video.onloadedmetadata = function () {
-          setStatus("Image " + video.videoWidth + "x" + video.videoHeight + " — lecture…");
-        };
-        video.onplaying = function () {
-          if (video.videoWidth > 0) { showOverlay(false); setStatus(""); }
-        };
-        video.onerror = function () { showOverlay(true); setStatus("Erreur de lecture vidéo."); };
-
-        var startPlay = function () {
-          var p = video.play();
-          if (p && p.catch) {
-            p.catch(function () {
-              setStatus("Appuie sur OK (ou une touche) pour afficher l'image.");
-            });
-          }
-        };
-        startPlay();
-        // Si la lecture auto est bloquée : une touche / un clic la relance
-        var kick = function () { startPlay(); };
-        document.addEventListener("keydown", kick);
-        document.addEventListener("click", kick);
-
-        // Statistiques en direct : départage réseau (paquets=0) et décodage (images=0)
-        var statTimer = setInterval(function () {
-          if (video.videoWidth > 0) { showOverlay(false); setStatus(""); clearInterval(statTimer); return; }
-          var pc = call.peerConnection;
-          if (!pc || !pc.getStats) return;
-          pc.getStats(null).then(function (stats) {
-            var vid = null, codecs = {};
-            stats.forEach(function (r) {
-              if (r.type === "codec") codecs[r.id] = r.mimeType;
-              if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) vid = r;
-            });
-            showOverlay(true);
-            if (vid) {
-              var codec = (vid.codecId && codecs[vid.codecId]) ? codecs[vid.codecId] : "?";
-              setStatus("Reçu : " + (vid.packetsReceived || 0) + " paquets, " +
-                (vid.bytesReceived || 0) + " o  |  images décodées : " + (vid.framesDecoded || 0) +
-                "  |  codec : " + codec);
-            } else {
-              setStatus("Aucune donnée vidéo reçue : le flux n'arrive pas jusqu'à la TV (réseau).");
-            }
-          });
-        }, 2000);
-      });
-      call.on("close", function () {
-        showOverlay(true);
-        setStatus("Déconnecté. En attente…");
-        video.srcObject = null;
-      });
-      call.on("error", function (e) {
-        showOverlay(true);
-        setStatus("Erreur : " + e);
-      });
+      playViaMSE(conn);
     });
 
     peer.on("error", function (e) {
-      // "unavailable-id" = la page est déjà ouverte ailleurs avec ce code
       if (String(e).indexOf("unavailable-id") !== -1) {
         setStatus("Ce code est déjà utilisé par une autre TV. Change de code.");
       } else {
@@ -274,14 +166,98 @@
         setTimeout(function(){ try{ peer.reconnect(); }catch(_){} }, 3000);
       }
     });
-
     peer.on("disconnected", function () {
-      setStatus("Reconnexion au service…");
       setTimeout(function(){ try{ peer.reconnect(); }catch(_){} }, 1500);
     });
   }
 
-  // ---------- ÉMETTEUR (PC / téléphone) ----------
+  function playViaMSE(conn) {
+    var ms = new MediaSource();
+    var sb = null, queue = [], mime = null, opened = false;
+    var received = 0;
+
+    video.removeAttribute("srcObject");
+    try { video.srcObject = null; } catch(e){}
+    video.src = URL.createObjectURL(ms);
+    video.muted = true;
+
+    ms.addEventListener("sourceopen", function () { opened = true; tryInit(); });
+
+    function tryInit() {
+      if (sb || !opened || !mime) return;
+      if (!mseSupported(mime)) {
+        setStatus("Format non lisible par la TV : " + mime);
+        return;
+      }
+      try {
+        sb = ms.addSourceBuffer(mime);
+        sb.mode = "sequence";
+        sb.addEventListener("updateend", flush);
+        sb.addEventListener("error", function(){ setStatus("Erreur tampon vidéo."); });
+        setStatus("Lecture en cours… (" + mime + ")");
+        flush();
+      } catch (e) {
+        setStatus("Impossible de démarrer la lecture : " + e.message);
+      }
+    }
+
+    function flush() {
+      if (!sb || sb.updating || !queue.length) return;
+      var chunk = queue.shift();
+      try {
+        sb.appendBuffer(chunk);
+      } catch (e) {
+        if (e.name === "QuotaExceededError") {
+          try {
+            var cur = video.currentTime;
+            if (sb.buffered.length && cur - sb.buffered.start(0) > 4) {
+              sb.remove(sb.buffered.start(0), cur - 2);
+            }
+          } catch(_){}
+          queue.unshift(chunk);
+        }
+      }
+      // rester proche du direct
+      try {
+        if (sb.buffered.length) {
+          var end = sb.buffered.end(sb.buffered.length - 1);
+          if (end - video.currentTime > 3) video.currentTime = end - 0.5;
+        }
+      } catch(_){}
+    }
+
+    conn.on("data", function (data) {
+      if (data && data.mime) { mime = data.mime; tryInit(); return; }
+      received += (data && (data.byteLength || data.length)) || 0;
+      queue.push(data);
+      flush();
+      if (video.paused) { video.play().catch(function(){}); }
+      if (video.videoWidth > 0) { showOverlay(false); setStatus(""); }
+    });
+
+    conn.on("close", function () {
+      showOverlay(true);
+      setStatus("Déconnecté. En attente…");
+      try { if (ms.readyState === "open") ms.endOfStream(); } catch(_){}
+    });
+
+    video.onplaying = function(){ if (video.videoWidth > 0) { showOverlay(false); setStatus(""); } };
+
+    // Repli : au bout de 7 s, si rien ne s'affiche, on informe avec les chiffres
+    var watch = setInterval(function () {
+      if (video.videoWidth > 0) { showOverlay(false); setStatus(""); clearInterval(watch); return; }
+      if (received > 0) {
+        showOverlay(true);
+        var buf = 0;
+        try { if (sb && sb.buffered.length) buf = sb.buffered.end(sb.buffered.length-1) - sb.buffered.start(0); } catch(_){}
+        setStatus("Reçu " + Math.round(received/1024) + " Ko | tampon " + buf.toFixed(1) +
+          " s | image " + video.videoWidth + "x" + video.videoHeight +
+          " | état " + video.readyState + " | codec " + (mime || "?"));
+      }
+    }, 2000);
+  }
+
+  // =================== ÉMETTEUR (PC/téléphone) : MediaRecorder ===================
   function startSender(code) {
     menu.style.display = "none";
     document.body.style.overflow = "auto";
@@ -297,11 +273,25 @@
     var s = document.getElementById("s");
     var again = document.getElementById("again");
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-      s.textContent = "Ce navigateur ne sait pas capturer l'écran. Utilise Chrome/Edge/Firefox récent sur PC, ou un téléphone Android avec Chrome.";
-      s.style.color = "#ff8080";
-      return;
+    if (!hasGDM) {
+      s.textContent = "Ce navigateur ne sait pas capturer l'écran. Utilise Chrome/Edge/Firefox récent, ou un Android avec Chrome.";
+      s.style.color = "#ff8080"; return;
     }
+    if (!hasMR) {
+      s.textContent = "Ce navigateur n'a pas MediaRecorder."; s.style.color = "#ff8080"; return;
+    }
+
+    // Choix du format d'encodage (vidéo seule, le plus compatible)
+    var candidates = [
+      'video/webm;codecs="vp9"',
+      'video/webm;codecs="vp8"',
+      'video/webm'
+    ];
+    var mime = null;
+    for (var i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported(candidates[i])) { mime = candidates[i]; break; }
+    }
+    if (!mime) { s.textContent = "Aucun format d'encodage compatible."; s.style.color = "#ff8080"; return; }
 
     var peer = new Peer(NS + code + "-tx-" + Math.floor(Math.random()*100000), {
       config: { iceServers: [
@@ -315,44 +305,60 @@
 
     function grab() {
       navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 60 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: true
+        video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false
       }).then(function (stream) {
-        s.style.color = "#8f8"; s.textContent = "Partage en cours vers la TV…";
+        s.style.color = "#eee"; s.textContent = "Connexion à la TV (" + code.toUpperCase() + ")…";
         again.style.display = "none";
-        var call = peer.call(NS + code + "-rx", stream, { sdpTransform: preferH264 });
-        if (!call) { s.textContent = "La TV (code " + code.toUpperCase() + ") n'est pas prête. Ouvre d'abord la page sur la TV."; s.style.color="#ff8080"; }
+
+        var videoOnly = new MediaStream([ stream.getVideoTracks()[0] ]);
+        var conn = peer.connect(NS + code + "-rx", { reliable: true });
+        var rec = null;
+
+        conn.on("open", function () {
+          s.style.color = "#8f8"; s.textContent = "Partage en cours vers la TV…";
+          conn.send({ mime: mime });
+          rec = new MediaRecorder(videoOnly, { mimeType: mime, videoBitsPerSecond: 4000000 });
+          rec.ondataavailable = function (e) {
+            if (e.data && e.data.size > 0 && conn.open) {
+              if (e.data.arrayBuffer) {
+                e.data.arrayBuffer().then(function (buf) { try { conn.send(buf); } catch(_){} });
+              } else {
+                var fr = new FileReader();
+                fr.onload = function(){ try { conn.send(fr.result); } catch(_){} };
+                fr.readAsArrayBuffer(e.data);
+              }
+            }
+          };
+          rec.start(200); // un morceau toutes les 200 ms
+        });
+
+        conn.on("error", function (e) { s.style.color = "#ff8080"; s.textContent = "Erreur de connexion : " + e; again.style.display = "inline-block"; });
+        conn.on("close", function () { try { rec && rec.state !== "inactive" && rec.stop(); } catch(_){} });
+
         stream.getVideoTracks()[0].addEventListener("ended", function () {
+          try { rec && rec.state !== "inactive" && rec.stop(); } catch(_){}
+          try { conn.close(); } catch(_){}
           s.style.color = "#eee"; s.textContent = "Partage arrêté.";
           again.style.display = "inline-block";
-          try { call && call.close(); } catch(_){}
         });
       }).catch(function (err) {
-        s.style.color = "#ff8080";
-        s.textContent = "Partage annulé ou refusé : " + err.message;
+        s.style.color = "#ff8080"; s.textContent = "Partage annulé ou refusé : " + err.message;
         again.style.display = "inline-block";
       });
     }
     again.onclick = grab;
   }
 
-  // ---------- Démarrage ----------
+  // =================== Démarrage ===================
   var mode = qs.get("mode");
   var urlCode = cleanCode(qs.get("id"));
-
   if (mode === "rx" && urlCode) { startReceiver(urlCode); return; }
   if (mode === "tx" && urlCode) { startSender(urlCode);   return; }
 
-  // Sinon : menu interactif
   if (urlCode) codeInput.value = urlCode;
-  document.getElementById("btnRx").onclick = function () {
-    var c = cleanCode(codeInput.value) || "salon";
-    startReceiver(c);
-  };
-  document.getElementById("btnTx").onclick = function () {
-    var c = cleanCode(codeInput.value) || "salon";
-    startSender(c);
-  };
+  document.getElementById("btnRx").onclick = function () { startReceiver(cleanCode(codeInput.value) || "salon"); };
+  document.getElementById("btnTx").onclick = function () { startSender(cleanCode(codeInput.value) || "salon"); };
 })();
 </script>
 </body>
