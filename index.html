@@ -88,6 +88,7 @@
   var NS = "grandin-mirror-";
 
   var qs = new URLSearchParams(location.search);
+  var fit = qs.get("fit") || "cover"; // cover = remplit l'écran ; contain = tout voir ; fill = étirer
   var menu     = document.getElementById("menu");
   var stage    = document.getElementById("stage");
   var video    = document.getElementById("video");
@@ -134,6 +135,7 @@
   function startReceiver(code) {
     menu.style.display = "none";
     stage.style.display = "block";
+    video.style.objectFit = fit;
     codeEl.textContent = code.toUpperCase();
     setStatus("En attente de connexion…");
     showOverlay(true);
@@ -217,11 +219,14 @@
           queue.unshift(chunk);
         }
       }
-      // rester proche du direct
+      // rester au plus près du direct (réduit la latence)
       try {
         if (sb.buffered.length) {
           var end = sb.buffered.end(sb.buffered.length - 1);
-          if (end - video.currentTime > 3) video.currentTime = end - 0.5;
+          var lag = end - video.currentTime;
+          if (lag > 5)        { video.currentTime = end - 0.4; video.playbackRate = 1.0; }
+          else if (lag > 1.0) { video.playbackRate = 1.15; }   // accélère doucement pour rattraper
+          else if (lag < 0.5) { video.playbackRate = 1.0; }
         }
       } catch(_){}
     }
