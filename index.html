@@ -126,6 +126,23 @@
     } catch (e) { return sdp; }
   }
 
+  // Force H264 au niveau du navigateur (fiable, indépendant de PeerJS) :
+  // on réécrit l'offre ET la réponse pour mettre H264 en tête.
+  (function patchH264() {
+    if (!window.RTCPeerConnection) return;
+    var P = RTCPeerConnection.prototype;
+    ["createOffer", "createAnswer"].forEach(function (meth) {
+      if (!P[meth]) return;
+      var orig = P[meth];
+      P[meth] = function () {
+        return orig.apply(this, arguments).then(function (desc) {
+          try { if (desc && desc.sdp) desc.sdp = preferH264(desc.sdp); } catch (e) {}
+          return desc;
+        });
+      };
+    });
+  })();
+
   // --- Diagnostic (affiché pour faciliter le dépannage sur la TV) ---
   var hasRTC  = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
   var hasGDM  = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
