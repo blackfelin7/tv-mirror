@@ -109,6 +109,16 @@
     try { return !!(window.MediaSource && MediaSource.isTypeSupported(mime)); } catch(e){ return false; }
   }
 
+  // Envoie un ArrayBuffer en petits paquets (évite la limite de taille d'un message)
+  function sendBytes(conn, buf){
+    var CH = 16000;
+    if (!buf) return;
+    if (buf.byteLength <= CH) { try { conn.send(buf); } catch(_){} return; }
+    for (var off = 0; off < buf.byteLength; off += CH) {
+      try { conn.send(buf.slice(off, Math.min(off + CH, buf.byteLength))); } catch(_){}
+    }
+  }
+
   // --- Diagnostic ---
   var hasRTC  = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
   var hasMSE  = !!window.MediaSource;
@@ -352,10 +362,10 @@
           rec.ondataavailable = function (e) {
             if (e.data && e.data.size > 0 && conn.open) {
               if (e.data.arrayBuffer) {
-                e.data.arrayBuffer().then(function (buf) { try { conn.send(buf); } catch(_){} });
+                e.data.arrayBuffer().then(function (buf) { sendBytes(conn, buf); });
               } else {
                 var fr = new FileReader();
-                fr.onload = function(){ try { conn.send(fr.result); } catch(_){} };
+                fr.onload = function(){ sendBytes(conn, fr.result); };
                 fr.readAsArrayBuffer(e.data);
               }
             }
