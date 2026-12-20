@@ -143,6 +143,20 @@
     });
   })();
 
+  // Liste les codecs vidéo supportés (reçus ou envoyés) par ce navigateur
+  function vcaps(dir) {
+    try {
+      var api = (dir === "recv") ? window.RTCRtpReceiver : window.RTCRtpSender;
+      if (!api || !api.getCapabilities) return "inconnu";
+      var set = {};
+      api.getCapabilities("video").codecs.forEach(function (x) {
+        if (x.mimeType && x.mimeType.indexOf("video/") === 0) set[x.mimeType.replace("video/", "")] = 1;
+      });
+      var k = Object.keys(set);
+      return k.length ? k.join(", ") : "aucun";
+    } catch (e) { return "inconnu"; }
+  }
+
   // --- Diagnostic (affiché pour faciliter le dépannage sur la TV) ---
   var hasRTC  = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
   var hasGDM  = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
@@ -153,6 +167,7 @@
       "Diagnostic — WebRTC: " + (hasRTC ? "OK" : "NON") +
       "  |  Capture écran: " + (hasGDM ? "OK" : "NON") +
       "  |  Module connexion: " + (hasPeer ? "OK" : "NON") + "\n" +
+      "Codecs reçus: " + vcaps("recv") + "  |  envoyés: " + vcaps("send") + "\n" +
       navigator.userAgent;
   }
 
