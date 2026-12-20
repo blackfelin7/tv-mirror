@@ -107,6 +107,25 @@
     return (v || "").toString().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
   }
 
+  // Place le codec H264 en tête de l'offre (mieux décodé par les vieux téléviseurs)
+  function preferH264(sdp) {
+    try {
+      var lines = sdp.split("\r\n"), mi = -1, i;
+      for (i = 0; i < lines.length; i++) { if (lines[i].indexOf("m=video") === 0) { mi = i; break; } }
+      if (mi === -1) return sdp;
+      var pts = [];
+      for (i = 0; i < lines.length; i++) {
+        var m = lines[i].match(/^a=rtpmap:(\d+) H264\//i);
+        if (m) pts.push(m[1]);
+      }
+      if (!pts.length) return sdp;
+      var parts = lines[mi].split(" "), head = parts.slice(0, 3), pays = parts.slice(3), rest = [];
+      for (i = 0; i < pays.length; i++) { if (pts.indexOf(pays[i]) === -1) rest.push(pays[i]); }
+      lines[mi] = head.concat(pts).concat(rest).join(" ");
+      return lines.join("\r\n");
+    } catch (e) { return sdp; }
+  }
+
   // --- Diagnostic (affiché pour faciliter le dépannage sur la TV) ---
   var hasRTC  = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
   var hasGDM  = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
@@ -153,10 +172,43 @@
       setStatus("Connexion en cours…");
       call.answer();                 // le récepteur n'envoie rien
       call.on("stream", function (remoteStream) {
+        var vt = remoteStream.getVideoTracks();
+        showOverlay(true);
+        setStatus("Flux reçu (" + vt.length + " piste vidéo). Lecture…");
         video.srcObject = remoteStream;
-        video.play().catch(function(){});
-        showOverlay(false);
-        setStatus("");
+
+        video.onloadedmetadata = function () {
+          setStatus("Image " + video.videoWidth + "x" + video.videoHeight + " — lecture…");
+        };
+        video.onplaying = function () {
+          if (video.videoWidth > 0) { showOverlay(false); setStatus(""); }
+        };
+        video.onerror = function () { showOverlay(true); setStatus("Erreur de lecture vidéo."); };
+
+        var startPlay = function () {
+          var p = video.play();
+          if (p && p.catch) {
+            p.catch(function () {
+              setStatus("Appuie sur OK (ou une touche) pour afficher l'image.");
+            });
+          }
+        };
+        startPlay();
+        // Si la lecture auto est bloquée : une touche / un clic la relance
+        var kick = function () { startPlay(); };
+        document.addEventListener("keydown", kick);
+        document.addEventListener("click", kick);
+
+        // Au bout de 6 s, si aucune image n'est décodée, on le signale
+        setTimeout(function () {
+          if (!video.videoWidth) {
+            showOverlay(true);
+            var t = vt[0];
+            setStatus("Flux connecté mais aucune image décodée" +
+              (t ? " (piste " + t.readyState + (t.muted ? ", muette" : "") + ")" : "") +
+              ". Essaie d'appuyer sur OK.");
+          }
+        }, 6000);
       });
       call.on("close", function () {
         showOverlay(true);
@@ -224,7 +276,7 @@
       }).then(function (stream) {
         s.style.color = "#8f8"; s.textContent = "Partage en cours vers la TV…";
         again.style.display = "none";
-        var call = peer.call(NS + code + "-rx", stream);
+        var call = peer.call(NS + code + "-rx", stream, { sdpTransform: preferH264 });
         if (!call) { s.textContent = "La TV (code " + code.toUpperCase() + ") n'est pas prête. Ouvre d'abord la page sur la TV."; s.style.color="#ff8080"; }
         stream.getVideoTracks()[0].addEventListener("ended", function () {
           s.style.color = "#eee"; s.textContent = "Partage arrêté.";
