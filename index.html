@@ -69,6 +69,7 @@
     <button id="btnTx" class="secondary">📤 Envoyer mon écran</button>
   </div>
   <p id="menuMsg" style="min-height:24px;color:#ff8080"></p>
+  <pre id="diag" style="font-size:13px;opacity:.6;white-space:pre-wrap;max-width:90vw;margin:0"></pre>
 </div>
 
 <!-- RECEPTEUR -->
@@ -81,7 +82,7 @@
   </div>
 </div>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="peerjs.min.js" onerror="window.__peerLoadFailed=true"></script>
 <script>
 (function () {
   "use strict";
@@ -106,8 +107,27 @@
     return (v || "").toString().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
   }
 
-  if (!window.Peer) {
-    menuMsg.textContent = "Impossible de charger la librairie WebRTC (pas d'accès internet sur ce navigateur ?).";
+  // --- Diagnostic (affiché pour faciliter le dépannage sur la TV) ---
+  var hasRTC  = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
+  var hasGDM  = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  var hasPeer = !!window.Peer;
+  var diagEl  = document.getElementById("diag");
+  if (diagEl) {
+    diagEl.textContent =
+      "Diagnostic — WebRTC: " + (hasRTC ? "OK" : "NON") +
+      "  |  Capture écran: " + (hasGDM ? "OK" : "NON") +
+      "  |  Module connexion: " + (hasPeer ? "OK" : "NON") + "\n" +
+      navigator.userAgent;
+  }
+
+  if (!hasRTC) {
+    menuMsg.textContent = "Ce navigateur de TV ne gère pas WebRTC : la recopie par navigateur n'est pas possible ici (voir diagnostic).";
+    return;
+  }
+  if (!hasPeer) {
+    menuMsg.textContent = window.__peerLoadFailed
+      ? "Le module de connexion n'a pas pu être téléchargé par ce navigateur (voir diagnostic)."
+      : "Le module de connexion s'est chargé mais n'a pas démarré sur ce navigateur (trop ancien ? voir diagnostic).";
     return;
   }
 
